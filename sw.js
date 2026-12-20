@@ -1,7 +1,7 @@
 // Keeps the app itself available offline. Group data is never cached here:
 // it lives in the page's own storage and comes from GitHub.
-const CACHE = "labhub-group-v2";
-const SHELL = ["./", "index.html", "app.css", ...["app", "core", "ui", "calendar", "people", "leave", "map", "devices", "papers", "chem", "settings"].map((m) => `js/${m}.js`), "manifest.webmanifest", "icon.png"];
+const CACHE = "labhub-group-v3";
+const SHELL = ["./", "index.html", "app.css", ...["app", "core", "ui", "calendar", "people", "leave", "map", "devices", "chem", "live", "order", "wiki", "settings"].map((m) => `js/${m}.js`), "manifest.webmanifest", "icon.png"];
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
 });

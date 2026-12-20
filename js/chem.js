@@ -2,6 +2,8 @@
 import * as C from "./core.js";
 import { h, icon, section, row, sheet, glass, ask, toast, put, empty, segmented, chips, searchBar, button, tint, copy, lazyList } from "./ui.js";
 import { thumbnail, openMap } from "./map.js";
+import { LIVE, withLogin, inLab, liveButton } from "./live.js";
+import { openOrder, reorderSheet, validCAS } from "./order.js";
 
 export const CHEMDB = "http://192.168.0.6:8080/chemdb/faces/login.jsp";
 const LOOK = { chemical: ["var(--accent)", "flask"], biological: ["var(--green)", "cells"], consumable: ["var(--orange)", "box"] };
@@ -34,7 +36,7 @@ const flip = (e) => { reaction.ids = inList(e) ? reaction.ids.filter((x) => x !=
 const page = h("div"); let timer;
 export const chemPage = {
   title: "ChemDB", plain: true,
-  right: () => glass({ icon: "refresh", label: "Refresh", spin: C.state.loading, onclick: C.refresh }, { icon: "cart", label: "Order in ChemDB", onclick: () => window.open(CHEMDB, "_blank", "noopener") }, ui.tab === "l" && reaction.ids.length ? { icon: "trash", label: "Clear the list", onclick: clear } : null),
+  right: () => glass({ icon: "refresh", label: "Refresh", spin: C.state.loading, onclick: C.refresh }, { icon: "cart", label: "Order a chemical", onclick: () => order(ui.tab === "c" && validCAS(ui.q) ? ui.q.trim() : "") }, ui.tab === "l" && reaction.ids.length ? { icon: "trash", label: "Clear the list", onclick: clear } : null),
   head: () => { const seg = h("div"), find = h("div"), kinds = h("div");
     const drawHead = () => {
       put(seg, segmented([{ id: "c", name: "Compounds" }, { id: "a", name: "Locations" }, { id: "l", name: reaction.ids.length ? `List (${reaction.ids.length})` : "List" }], ui.tab, (t) => { ui.tab = t; ui.area = ""; ui.areaQ = ""; C.changed(false); drawHead(); window.scrollTo(0, 0); }));
@@ -45,16 +47,17 @@ export const chemPage = {
     return h("div", {}, find, seg, kinds); },
   body: () => { draw(); return page; },
 };
+const order = (cas) => inLab("Ordering", () => openOrder(cas))();
 async function clear() { if (await ask("Clear the entire reaction list?", "", "Clear All", true)) { reaction.ids = []; C.LS.set("reaction", []); chemPage.drawHead(); C.changed(false); } }
 function draw() {
-  if (!entries()) return put(page, C.state.loading ? empty("flask", "Loading the stock…") : empty("flask", "No stock list yet", "The chemicals aren't in the group's data yet. ChemDB itself opens on the lab network.", button("Open ChemDB", () => window.open(CHEMDB, "_blank", "noopener"), { cls: "fit" })));
+  if (!entries()) return put(page, C.state.loading ? empty("flask", "Loading the stock…") : empty("flask", "No stock list yet", "The chemicals aren't in the group's data yet. The lab's Mac has them.", LIVE ? null : liveButton()));
   (ui.tab === "c" ? compounds : ui.tab === "a" ? (ui.area ? area : areas) : reactionList)();
 }
 const counter = (t) => h("div", { class: "counter" }, h("span", { class: "glass" }, t));
 const count = (n) => n.toLocaleString("de-DE");
 function compounds() {
   const all = sorted(), l = search(ui.kind === "all" ? all : all.filter((e) => e.kind === ui.kind), ui.q);
-  put(page, l.length ? lazyList(l, card, { cls: "compounds" }) : empty("search", /^\d{2,7}-\d\d-\d$/.test(ui.q.trim()) ? `${ui.q.trim()} isn't in stock` : "No Results", ui.q ? `Nothing in the stock matches “${ui.q}”.` : ""), l.length ? counter(`${count(l.length)} of ${count(all.length)}`) : null);
+  put(page, l.length ? lazyList(l, card, { cls: "compounds" }) : empty("search", /^\d{2,7}-\d\d-\d$/.test(ui.q.trim()) ? `${ui.q.trim()} isn't in stock` : "No Results", ui.q ? `Nothing in the stock matches “${ui.q}”.` : "", ui.q ? button(validCAS(ui.q) ? `Order ${ui.q.trim()}` : "Order by CAS Number", () => order(validCAS(ui.q) ? ui.q.trim() : ""), { cls: "fit", ic: "cart" }) : null), l.length ? counter(`${count(l.length)} of ${count(all.length)}`) : null);
 }
 const look = (e) => { const k = LOOK[e.kind] || LOOK.chemical, s = e.kind === "chemical" && KIND_ICON.find((x) => x[0].test(e.sort)); return { border: k[0], color: s ? tint(s[2]) : k[0], icon: s ? s[1] : k[1] }; };
 function addButton(e, cls, after) {
@@ -87,6 +90,16 @@ function reactionList() {
     [...by].sort().map(([a, x]) => section(`Storage Area ${a}`, x.map((e) => small(e, () => C.changed(false))), "", "pin")));
 }
 
+/// Borrow, mark empty, request deletion: ChemDB's own buttons.
+const ACTIONS = [["borrow", "Borrow", "person", "ChemDB shows you as the one who has it."], ["markEmpty", "Mark Empty", "drop", "ChemDB marks this stock as used up."], ["requestDeletion", "Delete", "trash", "ChemDB asks for this stock to be deleted.", true]];
+let acting = false;
+async function act(e, action, title, text, red) {
+  if (acting || !await ask(`${title}: ${e.id}?`, `${e.name}. ${text}`, title, !!red)) return;
+  acting = true; const wait = setTimeout(() => toast("Working in ChemDB…"), 800);
+  try { if (await withLogin("chemdb", "chem/action", { id: e.id, action })) { toast(`${title}: done in ChemDB`); C.refresh(true); } } catch (x) { toast(x.message, true); }
+  clearTimeout(wait); acting = false;
+}
+
 // ---- one compound -----------------------------------------------------------------------------------------
 const PICTO = { 1: ["bolt", "Explosive"], 2: ["bolt", "Flammable"], 3: ["bolt", "Oxidising"], 4: ["tube", "Gas"], 5: ["tube", "Corrosive"], 6: ["x", "Toxic"], 7: ["warn", "Irritant"], 8: ["person", "Health hazard"], 9: ["drop", "Environment"] };
 const formula = (f) => (f || "").split(/(\d+)/).map((x, i) => (i % 2 ? h("sub", {}, x) : x));
@@ -100,7 +113,9 @@ export function compoundSheet(e) {
   const s = sheet({ title: "", body: () => [
     h("div", { class: "hero" }, img || tile(), h("b", { style: { overflowWrap: "anywhere" } }, e.name), e.alt ? h("span", { class: "s" }, e.alt) : null, e.formula ? h("span", { class: "s" }, formula(e.formula)) : null, e.cas ? h("button", { class: "badge", style: { fontSize: "14px", padding: "5px 12px" }, onclick: () => copy(e.cas, "CAS number copied") }, "CAS " + e.cas, icon("copy")) : null),
     section("", [row({ icon: inList(e) ? "minusc" : "plusc", title: inList(e) ? "Remove from Reaction List" : "Add to Reaction List", tint: inList(e) ? "red" : "accent", color: inList(e) ? "red" : "accent", onclick: () => { flip(e); chemPage.drawHead(); C.changed(false); s.draw(); } }),
-      row({ icon: "cart", title: "Reorder in ChemDB…", link: true, href: CHEMDB })], "ChemDB opens on the lab network or VPN. The inventory ID is " + e.id + "."),
+      row({ icon: "cart", title: "Reorder…", link: true, onclick: inLab("Reordering", () => reorderSheet(e)) }),
+      cas ? row({ icon: "search", title: "Compare Suppliers", link: true, onclick: inLab("Ordering", () => { s.close(); openOrder(e.cas); }) }) : null]),
+    section("In ChemDB", ACTIONS.map(([id, title, ic, text, red]) => row({ icon: ic, tint: red ? "red" : "accent", title, color: red ? "red" : "accent", onclick: inLab(title, () => act(e, id, title, text, red)) })), "These go into ChemDB right away, under your own login."),
     section("Storage", [row({ title: "Inventory ID", end: h("button", { class: "mono", onclick: () => copy(e.id, "Inventory ID copied") }, e.id) }), e.spot ? row({ title: "Place", end: e.spot.name }) : row({ title: "Area", end: e.area }), e.spot && e.spot.badge ? row({ title: "Conditions", end: e.spot.badge }) : null, e.amount ? row({ title: "Amount", end: e.amount }) : null], "", "box"),
     e.spot && (e.spot.pin || e.spot.room) ? h("section", { class: "sec" }, h("h3", {}, icon("map"), `Floor Plan${e.spot.room ? " – " + e.spot.room : ""}`), h("div", { class: "group" }, thumbnail({ location: e.spot }))) : null,
     section("Properties", [row({ title: "Kind", end: e.sort }), e.formula ? row({ title: "Formula", end: h("span", {}, formula(e.formula)) }) : null, e.mw ? row({ title: "Molar mass", end: /[a-z]/i.test(e.mw) ? e.mw : e.mw + " g/mol" }) : null, e.purity ? row({ title: "Purity", end: e.purity }) : null], "", "atom"),

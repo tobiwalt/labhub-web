@@ -106,24 +106,34 @@ export function toast(msg, bad) {
   document.getElementById("toasts").append(t);
   setTimeout(() => t.remove(), bad ? 5000 : 2600);
 }
-export async function copy(text, what = "Copied") { try { await navigator.clipboard.writeText(text); toast(what); } catch { toast("Couldn't copy.", true); } }
+export async function copy(text, what = "Copied") { 
+  try { await navigator.clipboard.writeText(text); return toast(what); } catch { /* not there without https */ }
+  const t = h("textarea", { value: text, readonly: true, style: { position: "fixed", opacity: 0 } }); document.body.append(t); t.select();
+  let ok = false; try { ok = document.execCommand("copy"); } catch { /* old browser */ } t.remove(); toast(ok ? what : "Couldn't copy.", !ok);
+}
 
 // ---- layers: pages inside a tab, and sheets over everything --------------------------------------
 // The phone's back swipe or button closes the top one.
 const tabs = {};                 // id → { name, icon, root, stack: [pages] }
 let order = [], current = "", onTab = () => {};
 const sheets = [];
-let skipPops = 0;
 const stack = () => tabs[current].stack;
 const depth = () => Object.values(tabs).reduce((n, t) => n + t.stack.length - 1, 0) + sheets.length;
 
 window.addEventListener("popstate", () => {
-  if (skipPops) { skipPops--; return; }
+  if (going) { going = false; settle(); return; }
   if (sheets.length) sheets[sheets.length - 1].drop();
   else if (current && stack().length > 1) popPage();
 });
-const entered = () => history.pushState({ lh: depth() }, "");
-const left = () => { skipPops++; history.back(); };
+// Going back takes the browser a moment. Whatever opens or closes meanwhile is
+// added up and done after, so the history always matches what's on screen.
+let going = false, owed = 0;
+function settle() {
+  if (going || !owed) return;
+  if (owed < 0) { const n = owed; owed = 0; going = true; history.go(n); } else for (; owed; owed--) history.pushState({ lh: depth() }, "");
+}
+const entered = () => { owed++; settle(); };
+const left = (n = 1) => { owed -= n; settle(); };
 
 export function setupTabs(list, start, changed) {
   order = list; onTab = changed;
@@ -134,7 +144,7 @@ export function resetLayers() {
   sheets.splice(0).forEach((s) => s.el.remove()); Object.values(tabs).forEach((t) => { t.stack.length = 1; }); document.body.classList.remove("locked");
 }
 export function selectTab(id) {
-  if (id === current) { if (stack().length > 1) { const n = stack().length - 1; stack().length = 1; skipPops++; history.go(-n); drawPage("back"); } else window.scrollTo({ top: 0, behavior: "smooth" }); return; }
+  if (id === current) { if (stack().length > 1) { const n = stack().length - 1; stack().length = 1; left(n); drawPage("back"); } else window.scrollTo({ top: 0, behavior: "smooth" }); return; }
   stack().at(-1).scroll = window.scrollY;
   current = id; onTab(id); drawPage();
 }

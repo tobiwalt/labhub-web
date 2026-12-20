@@ -1,5 +1,5 @@
 // Data and rules: the group's private GitHub repository, read and written
-// straight from the phone, and everything LabHub works out from it. No names
+// straight from the phone (in the lab: through the lab's Mac), and everything LabHub works out from it. No names
 // and no lab data are in this code; they arrive only after the password.
 
 export const DEFAULT_REPO = "tobiwalt/labhub-data";
@@ -13,8 +13,11 @@ const FILES = {
   seating: "shared/seating.json", guides: "shared/device_guides.json", access: "shared/device_access.json",
   onboarding: "shared/onboarding.json",
   people: "web/people.json", plan: "web/floorplan.json", chemicals: "web/chemicals.json",
-  bookings: "web/bookings.json", papers: "web/papers.json", leaveForm: "web/leave-form.json",
+  bookings: "web/bookings.json", leaveForm: "web/leave-form.json",
 };
+/// Served by LabHub on the Mac in the lab, rather than from the internet.
+export const LAB = location.protocol === "http:" && location.pathname.startsWith("/group/");
+if (LAB) FILES.records = "web/records.json";
 
 export const DEV = /^(localhost|127\.0\.0\.1)$/.test(location.hostname) && new URLSearchParams(location.search).has("dev");
 /// Try the app without the snapshot files: ?dev&bare
@@ -26,7 +29,12 @@ export const REF = 978307200;
 export const fromSwift = (t) => new Date((Number(t) + REF) * 1000);
 export const toSwift = (d) => d.getTime() / 1000 - REF;
 export const swiftNow = () => Date.now() / 1000 - REF;
-export const uuid = () => crypto.randomUUID().toUpperCase();
+// randomUUID is missing on pages without https, like the one in the lab.
+export const uuid = () => {
+  if (crypto.randomUUID) return crypto.randomUUID().toUpperCase();
+  const b = crypto.getRandomValues(new Uint8Array(16)); b[6] = (b[6] & 15) | 64; b[8] = (b[8] & 63) | 128;
+  return [...b].map((x, i) => ([4, 6, 8, 10].includes(i) ? "-" : "") + x.toString(16).padStart(2, "0")).join("").toUpperCase();
+};
 export const fmt = (d, o) => d.toLocaleString("en-GB", o);
 export const startOfDay = (d = new Date()) => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; };
 export const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
@@ -56,7 +64,7 @@ export const LS = {
   get: (k, d) => { try { const v = localStorage.getItem("lhg." + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
   set: (k, v) => { try { v == null ? localStorage.removeItem("lhg." + k) : localStorage.setItem("lhg." + k, JSON.stringify(v)); } catch { /* private mode */ } },
 };
-/// Bigger things: the loaded group files and the papers.
+/// Bigger things: the loaded group files.
 export const DB = (() => {
   let open;
   const db = () => open || (open = new Promise((ok, no) => {
@@ -80,6 +88,7 @@ export const DB = (() => {
 export const state = {
   token: LS.get("token", ""), repo: LS.get("repo", DEFAULT_REPO), me: LS.get("me", ""), myLab: LS.get("myLab", ""),
   data: {}, sha: {}, fetchedAt: 0, loading: false, error: "", notice: "",
+  lab: true,   // whether the Mac reaches the lab servers
 };
 const listeners = new Set();
 export const onChange = (fn) => listeners.add(fn);
@@ -125,10 +134,39 @@ export async function unlock(password) {
 }
 /// Forgets the key and everything loaded with it.
 export function lock(message = "") {
+  if (LAB && !message) labApi("leave", {}).catch(() => {});
+  ["booked", "chemdb"].forEach((s) => LS.set("login." + s, null));
   LS.set("token", null); LS.set("repo", null); DB.clear();
   Object.assign(state, { token: "", repo: DEFAULT_REPO, data: {}, sha: {}, fetchedAt: 0, error: "", notice: message });
   changed();
 }
+
+// ---- in the lab --------------------------------------------------------------------------
+/// One question to the Mac. With a body it's a POST.
+export async function labApi(path, body, method) {
+  let r;
+  try { r = await fetch("api/" + path, { cache: "no-store", ...(body ? { method: method || "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}) }); }
+  catch { throw Object.assign(new Error("The lab's Mac doesn't answer. Check that you're on the lab Wi-Fi."), { status: 0 }); }
+  const j = await r.json().catch(() => ({}));
+  if (r.ok) return j;
+  if (r.status === 401 && j.error === "locked" && path !== "enter" && state.token) lock("Open LabHub from the web app again.");
+  throw Object.assign(new Error(j.error || "The lab's Mac couldn't do that."), { status: r.status, needsLogin: !!j.needsLogin });
+}
+export async function enterLab(code) {
+  await labApi("enter", { code: String(code).replace(/\D/g, "") });
+  state.token = "lab"; state.notice = ""; LS.set("token", "lab");
+}
+/// Where the Mac is and the code it takes just now, from the group's private data.
+export async function labTicket() {
+  let box;
+  try { box = JSON.parse(b64decode((await (await github("contents/web/lab.json")).json()).content)); }
+  catch (e) { throw new Error(e.status === 404 ? "The live version isn't switched on yet. It's a switch in LabHub on the lab's Mac." : e.status ? "Couldn't read where the lab's Mac is." : "You're offline."); }
+  if (!/^http:\/\/[\d.]+:\d+\/group\/$/.test(box.url)) throw new Error("Couldn't read where the lab's Mac is.");
+  const k = await crypto.subtle.importKey("raw", Uint8Array.from(atob(box.secret), (c) => c.charCodeAt(0)), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = new DataView(await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(String(Math.floor(Date.now() / 3e5)))));
+  return { url: box.url, code: String(mac.getUint32(0) % 1e8).padStart(8, "0") };
+}
+export const labLink = async () => { const t = await labTicket(); return `${t.url}#in=${t.code}`; };
 
 // ---- GitHub -------------------------------------------------------------------------------
 class GitHubError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
@@ -154,14 +192,26 @@ async function devRead(key) {
 }
 
 /// One question says which files changed; only those are loaded.
-export async function refresh() {
+export async function refresh(quiet) {
   if (state.loading || (!DEV && !state.token)) return;
-  state.loading = true; changed(false);
+  state.loading = true; if (quiet !== true) changed(false);
   let news = false;
   try {
     if (DEV) {
       await Promise.all(Object.keys(FILES).map(async (k) => { const v = await devRead(k); if (v === undefined) delete state.data[k]; else state.data[k] = v; }));
       news = true;
+    } else if (LAB) {
+      const now = await labApi("files"), was = state.lab;
+      state.lab = now.lab !== false; if (was !== state.lab) news = true;
+      const results = await Promise.allSettled(Object.entries(FILES).map(async ([key, path]) => {
+        const tag = now.files[path];
+        if (!tag) { if (key in state.data) { delete state.data[key]; delete state.sha[key]; news = true; } return; }
+        if (state.sha[key] === tag && key in state.data) return;
+        const f = await labApi("file?path=" + encodeURIComponent(path));
+        state.data[key] = f.json; state.sha[key] = f.tag; news = true;
+      }));
+      const bad = results.find((r) => r.status === "rejected");
+      if (bad && bad.reason.status !== 404) throw bad.reason;
     } else {
       const tree = await (await github("git/trees/HEAD?recursive=1")).json();
       const shas = Object.fromEntries(tree.tree.map((f) => [f.path, f.sha]));
@@ -175,16 +225,18 @@ export async function refresh() {
       const bad = results.find((r) => r.status === "rejected");
       if (bad) throw bad.reason;
     }
-    state.fetchedAt = Date.now(); state.error = "";
-    if (!DEV) save();
+    const recovered = !!state.error;
+    state.fetchedAt = Date.now(); state.error = ""; if (recovered) news = true;
+    if (!DEV && (news || !LAB)) save();
   } catch (e) {
     // The key was replaced: nothing already loaded stays readable here.
+    if (LAB) { state.loading = false; if (!state.token) return; state.error = e.status ? e.message : "The lab's Mac doesn't answer. This is what was loaded last."; return changed(); }
     if (e.status === 401) { state.loading = false; return lock("The password was changed. Enter the new one."); }
     state.error = !navigator.onLine || !e.status ? "You're offline. This is what was loaded last."
       : /rate limit/i.test(e.message) ? "GitHub is busy. Try again in a few minutes." : "The group's data couldn't be read.";
   }
   state.loading = false;
-  changed(news);
+  if (news || quiet !== true) changed(news);
 }
 
 /// Read fresh, change, write back; again on a clash with someone else's save.
@@ -195,12 +247,14 @@ export async function update(key, mutate, message) {
     try {
       let json, sha;
       if (DEV) json = await devRead(key);
+      else if (LAB) { try { const f = await labApi("file?path=" + encodeURIComponent(path)); json = f.json; sha = f.tag; } catch (e) { if (e.status !== 404) throw e; } }
       else try { const c = await (await github("contents/" + path)).json(); json = JSON.parse(b64decode(c.content)); sha = c.sha; }
       catch (e) { if (e.status !== 404) throw e; }
       if (json === undefined) json = [];
       const problem = mutate(json);
       if (problem) return problem;
       if (DEV) { devStore[key] = structuredClone(json); console.log("[dev] would write", path, "·", message); }
+      else if (LAB) state.sha[key] = (await labApi("file", { path, base: sha || "", json: sorted(json), message: `${message} (web${state.me ? ", " + state.me.split(" ")[0] : ""})` }, "PUT")).tag;
       else {
         const r = await (await github("contents/" + path, { method: "PUT", body: JSON.stringify({
           message: `${message} (web${state.me ? ", " + state.me.split(" ")[0] : ""})`, content: b64encode(JSON.stringify(sorted(json), null, 2) + "\n"), sha }) })).json();
@@ -212,6 +266,7 @@ export async function update(key, mutate, message) {
       return "";
     } catch (e) {
       if ((e.status === 409 || e.status === 422) && attempt < 3) { await new Promise((ok) => setTimeout(ok, 400 + attempt * 600)); continue; }
+      if (LAB) return e.message;
       if (e.status === 401) { lock("The password was changed. Enter the new one."); return "The password was changed."; }
       return e.status === 403 ? "The group's key can only read." : e.status ? "Couldn't save: " + e.message : "You're offline, so nothing was saved.";
     }
@@ -280,7 +335,7 @@ function monthYear(t) {
   return new Date(Number(y[0]), Math.max(m, 0), 1);
 }
 
-/// A name as anyone writes it ("Tobi W.", "(Markus)") → the member, if clear.
+/// A name as anyone writes it ("Alex B.", "(Alex)") → the member, if clear.
 export function person(written) {
   const t = (written || "").replace(/[()?]/g, "").trim();
   if (!t) return null;
@@ -298,7 +353,7 @@ export function person(written) {
     return hits.length === 1 ? hits[0] : null;
   });
 }
-/// "Tobi W." where two share a first name, else "Lena".
+/// "Alex B." where two share a first name, else "Alex".
 export function shortName(written) {
   const m = person(written);
   if (!m) return written;
@@ -409,6 +464,11 @@ export const responsibleFor = (device) => memo("resp|" + device.name, () => {
   return out;
 });
 export const deviceKey = (d) => d.code || fold(d.name).replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+/// Who asked to be trained on this device and hasn't been answered.
+export function trainingAsked(d) {
+  const last = new Map(); D.access().filter((a) => a.deviceKey === deviceKey(d)).forEach((a) => last.set(a.memberName, a));
+  return [...last.values()].filter((a) => a.status === "requested");
+}
 export const guideFor = (d) => D.guides().find((g) => g.deviceKey === deviceKey(d));
 export const roomIDs = (text) => [...(text || "").matchAll(/\bL\s*0?3\s*\.\s*0*(\d{1,3})\b/gi)].map((m) => "L03." + m[1].padStart(3, "0"));
 
@@ -422,7 +482,7 @@ export const bookings = () => memo("bookings", () => {
     if (!byLabel.has(label)) byLabel.set(label, (members().find((m) => key(m.name) === key(label)) || person(label) || {}).name || "");
     return byLabel.get(label);
   };
-  const list = b.rows.map(([m, p, start, mins]) => ({ machine: b.machines[m], label: b.people[p], who: owner(b.people[p]), start: ms(start), end: ms(start + mins) }));
+  const list = b.rows.map(([m, p, start, mins, ref]) => ({ ref, machine: b.machines[m], label: b.people[p], who: owner(b.people[p]), start: ms(start), end: ms(start + mins) }));
   const trained = {};
   list.forEach((x) => { if (x.who) (trained[x.machine] = trained[x.machine] || new Set()).add(x.who); });
   return { list, trained, machines: b.machines, refs: b.refs || {}, asOf: b.asOf ? fromSwift(b.asOf) : null };

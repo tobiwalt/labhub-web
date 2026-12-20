@@ -36,6 +36,7 @@ export function personCard(name) {
         isMe ? h("span", { class: "badge" }, icon("person"), "You") : null),
       rank ? section("Rank", h("div", { class: "row" }, h("span", { class: "tile", style: { "--c": tint("gold") } }, icon(rank.track === "general" ? "star" : "shield")), h("span", { class: "main" }, h("span", { class: "t" }, rank.title), h("span", { class: "s" }, [rank.motto, rank.months != null ? service(rank.months) : ""].filter(Boolean).join(" · ")),
         rank.next && rank.months != null ? [h("span", { class: "progress", style: { display: "block", "--c": tint("gold") } }, h("i", { style: { width: rank.progress * 100 + "%" } })), h("span", { class: "s" }, `${rank.next.title} in ${C.fmt(rank.nextDate, { month: "long", year: "numeric" })}`)] : null))) : null,
+      labID(m.name),
       section("Contact", [
         m.phone ? row({ icon: "phone", title: m.phone, href: "tel:" + m.phone.replace(/[^\d+]/g, ""), link: true }) : null,
         m.email ? row({ icon: "send", title: m.email, href: "mailto:" + m.email, link: true }) : null,
@@ -49,6 +50,15 @@ export function personCard(name) {
     ];
   } });
 }
+/// Hours, devices, badges and medals, as LabHub on the Mac works them out.
+function labID(name) {
+  const r = (C.state.data.records || {})[name];
+  if (!r) return null;
+  return [section("Lab ID", [row({ icon: "clock", title: "Machine time", end: `${r.hours.toLocaleString("de-DE")} h · ${r.bookings.toLocaleString("de-DE")} bookings` }), r.devices.length ? row({ icon: "cap", tint: "green", title: "Cleared for", sub: r.devices.join(", ") }) : null,
+    ...r.badges.map((b) => row({ icon: "seal", tint: "gold", title: b.name, sub: b.tier, end: b.hours.toLocaleString("de-DE") + " h" }))]),
+    r.medals.length ? section(`Medals (${r.medals.length})`, r.medals.map((x) => row({ lead: ribbon(x.stripes), title: x.name, sub: x.text }))) : null];
+}
+const ribbon = (stripes) => h("span", { class: "ribbon" }, stripes.map((c) => h("i", { style: { background: `rgb(${c.map((v) => Math.round(v * 255)).join(" ")})` } })));
 export const seatName = (id) => { const s = C.state.data.plan && C.state.data.plan.seats.find((x) => x.id === id); return s ? `${s.label}, ${s.room}` : id.replace("/", " · ").replace(/desk\s*/i, "Desk ").replace(/bench\s*/i, "Bench "); };
 const service = (n) => n < 1 ? "first month" : n < 24 ? `${n} month${n === 1 ? "" : "s"} of service` : `${Math.floor(n / 12)} years${n % 12 ? ` ${n % 12} mo` : ""} of service`;
 const bdayIn = (b) => { const x = C.upcomingBirthdays(366).find((y) => y.id === b.id), n = x ? C.daysFromToday(x.next) : 99; return n === 0 ? "Today" : n === 1 ? "Tomorrow" : n <= 30 ? `in ${n} days` : ""; };
